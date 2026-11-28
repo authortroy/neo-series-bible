@@ -267,11 +267,17 @@ test('with typewriter scrolling, letters typed at the top of a page leave the pa
     if (twoPageEnabled) toggleTwoPage();
     if (!typewriterEnabled) toggleTypewriter();
     const body = document.querySelector('.chapter-body');
-    const top2 = () => [...body.getClientRects()][1].top;
     const foot1 = [...body.getClientRects()][0].bottom;
     const across = [...body.children].filter((p) => p.getClientRects()[0].top < foot1 - 350).pop();
-    across.textContent = 'She had done it since she was small, standing at the end of the pier with her coat buttoned to the chin. '.repeat(10);
-    const line = top2();
+    // long enough to run onto the next page whatever the fonts measure (a
+    // fixed length crossed on a Mac and stopped short of the foot elsewhere)
+    const sentence = 'She had done it since she was small, standing at the end of the pier with her coat buttoned to the chin. ';
+    across.textContent = sentence.repeat(8);
+    for (let i = 0; i < 40 && across.getClientRects().length < 2; i++) across.textContent += sentence;
+    across.textContent += sentence.repeat(2); // a couple of lines onto the second page
+    // the paragraph's own second piece is the top of the next page (the
+    // body's boxes aren't one to a page everywhere: a Mac's run differently)
+    const line = across.getClientRects()[1].top;
     const w = document.createTreeWalker(across, NodeFilter.SHOW_TEXT);
     const text = w.nextNode();
     let at = 0;
@@ -280,7 +286,11 @@ test('with typewriter scrolling, letters typed at the top of a page leave the pa
     const r = document.createRange(); r.setStart(text, at + 4); r.collapse(true);
     getSelection().removeAllRanges(); getSelection().addRange(r);
     const sc = document.getElementById('paper-scroll');
-    sc.scrollTop += r.getBoundingClientRect().top - window.innerHeight * 0.45;
+    // placed by the letter's own box: a collapsed caret at the top of a page
+    // is what Chromium mis-measures (#453), and on a Mac it put the caret
+    // below the window before a letter was typed
+    const letter = document.createRange(); letter.setStart(text, at + 4); letter.setEnd(text, at + 5);
+    sc.scrollTop += letter.getBoundingClientRect().top - window.innerHeight * 0.45;
     // what each frame paints: a ResizeObserver runs after the frame's
     // animation callbacks and before its paint
     window.__painted = [];
@@ -290,14 +300,19 @@ test('with typewriter scrolling, letters typed at the top of a page leave the pa
     new ResizeObserver(() => window.__painted.push(Math.round(sc.scrollTop))).observe(probe);
     let k = 0;
     (function frame() { if (!probe.isConnected) return; probe.style.width = (1 + (k++ % 2)) + 'px'; requestAnimationFrame(frame); })();
-    return { split: across.getClientRects().length, paraTop: across.getBoundingClientRect().top, viewTop: sc.getBoundingClientRect().top };
+    return { split: across.getClientRects().length, paraTop: across.getBoundingClientRect().top, viewTop: sc.getBoundingClientRect().top, caretTop: letter.getBoundingClientRect().top, innerHeight, scrollTop: sc.scrollTop, pages: [...body.getClientRects()].slice(0, 3).map((x) => [Math.round(x.top), Math.round(x.bottom)]), para: [...across.getClientRects()].map((x) => [Math.round(x.top), Math.round(x.bottom)]) };
   })()`);
-  assert.equal(setup.split, 2, 'the paragraph runs across the page break');
-  assert.ok(setup.paraTop < setup.viewTop, 'and starts above the window, where Chromium looks for its caret');
+  assert.equal(setup.split, 2, 'the paragraph runs across the page break ' + JSON.stringify(setup));
+  assert.ok(setup.paraTop < setup.viewTop, 'and starts above the window, where Chromium looks for its caret ' + JSON.stringify(setup));
+  await tick(600);
+  // the first letter settles where the caret is: a caret put there by a
+  // script, not a click, a Mac may first bring into view. Every letter after
+  // it is #453's: each one bobbed the page
+  for (const type of ['keyDown', 'char', 'keyUp']) wc.sendInputEvent({ type, keyCode: 'h' });
   await tick(600);
   const start = await js(`Math.round(document.getElementById('paper-scroll').scrollTop)`);
   await js(`window.__painted = []`);
-  for (const ch of 'harbor') {
+  for (const ch of 'arbor') {
     wc.sendInputEvent({ type: 'keyDown', keyCode: ch });
     wc.sendInputEvent({ type: 'char', keyCode: ch });
     wc.sendInputEvent({ type: 'keyUp', keyCode: ch });

@@ -57,7 +57,9 @@ Every change is marked **SERIES BIBLE EDITION**.
 
 | File | Change |
 |---|---|
-| `app.js` | The `SERIES BIBLE` section (just before `STRUCTURED OUTLINE`), plus small hooks in `openBook`, `backToShelf`, `refreshFromDisk`, `switchTab`, `renderOutline`, `renderBoard`, `chapterCard`, `sideCardsUpdate`, `searchRoots` and the tab keys |
+| `app/series-bible.js` (new) | The `SERIES BIBLE` section, its own file since NEO 2.0 split the window into `app/`. It loads right after `app/tabs.js` (`scripts/app-files.js`, `index.html`, `pocket/www/index.html`) |
+| `app/*.js` | Small hooks, each marked: `bible` and the tab names in `core.js`; `openBook` in `editor.js`; the tab keys in `typing-rules.js`; `switchTab` and `renderOutline` in `tabs.js`; `renderBoard`, `chapterCard` and `sideCardsUpdate` in `cards.js`; `refreshFromDisk` and `backToShelf` in `saving.js`; `searchRoots` in `find.js`; About in `print.js`; the tab row's arrow keys in `startup.js` |
+| `scripts/app-files.js` | `series-bible` in the window's load order |
 | `index.html`, `pocket/www/index.html` | Three hidden tabs and `#bible-list` |
 | `styles.css` | One block at the end |
 | `main.js` | Updates and the release link from `authortroy/neo-series-bible`; NEO's settings folder; the Help menu's two sections; starts `series-bible-companion.js` |
@@ -66,7 +68,7 @@ Every change is marked **SERIES BIBLE EDITION**.
 | `README.md`, `.gitattributes` | This fork's own README, kept ours on merge |
 | `package.json` | Set by `scripts/series-bible-identity.js` |
 | `.github/workflows/` | `follow-neo.yml` (new), `build.yml` (publishes), `pocket.yml` (by hand only) |
-| `scripts/series-bible.e2e.js` | End-to-end tests (`npm run test:series-bible`; `NEO_SHOT=dir` saves screenshots) |
+| `scripts/series-bible.e2e.js` | End-to-end tests (`npm run test:series-bible`; NEO's `tests.yml` runs it on a Mac with every other `*.e2e.js` on each pull request and push to main; `NEO_SHOT=dir` saves screenshots) |
 | `scripts/series-bible-companion.test.js` | The companion module's tests (run by `npm test`) |
 
 ## Merging NEO by hand (when the daily job asks for a hand)
@@ -83,7 +85,9 @@ npm install && npm test && npm run test:series-bible
 git commit -am "Merge NEO v1.6.4" && git tag v1.6.400 && git push origin main v1.6.400
 ```
 
-Conflicts will be in the hooks listed above; the `SERIES BIBLE` section and the CSS block are self-contained.
+Conflicts will be in the hooks listed above; `app/series-bible.js` and the CSS block are self-contained. If NEO adds a file to `app/`, keep `series-bible` right after `tabs` in `scripts/app-files.js` and both pages.
+
+NEO 2.0.0 (merged by hand, Nov 2026) split `app.js` into `app/*.js`; the Series Bible section moved to `app/series-bible.js` and each hook went to the file that now holds its function.
 
 ## Running and building
 
