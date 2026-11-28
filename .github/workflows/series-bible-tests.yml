@@ -1,0 +1,29 @@
+# SERIES BIBLE EDITION: the Series Bible's end-to-end tests on a Mac, on
+# every pull request and every push to main, beside NEO's own Tests
+# workflow (tests.yml), which doesn't run these. A real NEO Series Bible on
+# a throwaway library: the tabs, the summaries, Ask, About.
+name: Series Bible tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: series-bible-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Series Bible end-to-end tests
+        run: npm run test:series-bible
