@@ -68,8 +68,7 @@ Every change is marked **SERIES BIBLE EDITION**.
 | `README.md`, `.gitattributes` | This fork's own README, kept ours on merge |
 | `package.json` | Set by `scripts/series-bible-identity.js` |
 | `.github/workflows/` | `follow-neo.yml` (new), `build.yml` (publishes), `pocket.yml` (by hand only) |
-| `.github/workflows/series-bible-tests.yml` (new) | Runs `test:series-bible` on a Mac for every pull request and push to main (NEO's own `tests.yml` runs NEO's suites) |
-| `scripts/series-bible.e2e.js` | End-to-end tests (`npm run test:series-bible`; `NEO_SHOT=dir` saves screenshots) |
+| `scripts/series-bible.e2e.js` | End-to-end tests (`npm run test:series-bible`; NEO's `tests.yml` runs it on a Mac with every other `*.e2e.js` on each pull request and push to main; `NEO_SHOT=dir` saves screenshots) |
 | `scripts/series-bible-companion.test.js` | The companion module's tests (run by `npm test`) |
 
 ## Merging NEO by hand (when the daily job asks for a hand)
