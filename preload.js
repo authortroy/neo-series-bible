@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld('neo', {
   appVersion: () => ipcRenderer.invoke('app:version'),
   // SERIES BIBLE EDITION: a link by name ('help', 'app', 'neo'); see series-bible-companion.js
   seriesBibleLink: (key) => ipcRenderer.invoke('seriesBible:link', key),
+  isPackaged: () => ipcRenderer.sendSync('app:packaged'),
   openRelease: () => ipcRenderer.invoke('update:openRelease'),
 
   poetryState: (on) => ipcRenderer.send('poetry:state', on),
@@ -74,6 +75,7 @@ contextBridge.exposeInMainWorld('neo', {
   nbspMarksState: (on) => ipcRenderer.send('nbspmarks:state', on),
   pagesState: (st) => ipcRenderer.send('pages:state', st),
   pageWidthState: (v) => ipcRenderer.send('pagewidth:state', v),
+  pressHold: () => ipcRenderer.sendSync('pressHold:get'),
   vimState: (on) => ipcRenderer.send('vim:state', on),
   uiZoomState: (z) => ipcRenderer.send('uizoom:state', z),
   // interface language, fetched once before the page's scripts run
@@ -82,7 +84,10 @@ contextBridge.exposeInMainWorld('neo', {
   reloadForLanguage: () => ipcRenderer.invoke('i18n:reload'),
 
   writingStyleState: (st) => ipcRenderer.send('style:state', st),
-  moreState: (on) => ipcRenderer.send('more:state', on),
+  featuresState: (on) => ipcRenderer.send('features:state', on),
+  uiLanguages: () => ipcRenderer.invoke('i18n:languages'),
+  setUiLanguage: (code) => ipcRenderer.send('i18n:set', code),
+  setPressHold: (on) => ipcRenderer.send('pressHold:set', on),
   viewState: (st) => ipcRenderer.send('view:state', st),
   onMenu: (cb) => ipcRenderer.on('menu', (_e, msg) => cb(msg))
 });

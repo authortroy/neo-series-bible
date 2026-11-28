@@ -568,6 +568,13 @@ body.night .ps-paper .ps-body.empty::before, body.night .ps-paper .tp-field:empt
   padding: 34px 38px; width: 480px; max-height: 85vh; overflow-y: auto;
 }
 .modal h2 { font-weight: 400; color: var(--accent); margin-bottom: 10px; }
+/* Help → What's New in NEO… (and once after an update) */
+.modal.whats-new { width: 480px; }
+.whats-new .wn-list { max-height: 55vh; overflow-y: auto; text-align: left; }
+.whats-new h3 { font-weight: 400; font-size: 13px; letter-spacing: 2px; color: var(--muted, inherit); margin: 14px 0 6px; text-transform: uppercase; }
+.whats-new ul { margin: 0; padding-left: 18px; }
+.whats-new li { margin: 5px 0; line-height: 1.45; }
+.whats-new code { font-family: var(--litrpg-font); font-size: 0.92em; padding: 0 3px; border-radius: 3px; background: color-mix(in srgb, currentColor 10%, transparent); }
 .modal p { font-size: 14px; line-height: 1.5; margin-bottom: 18px; }
 .modal label { display: block; font-size: 13px; margin-bottom: 16px; }
 .modal input {
@@ -576,6 +583,29 @@ body.night .ps-paper .ps-body.empty::before, body.night .ps-paper .tp-field:empt
   color: #eee; font-size: 14px;
 }
 .modal input:focus { outline: none; border-color: var(--accent); }
+
+/* NEO → Options… (File → Options… off the Mac): the features, then the settings */
+.modal.options-modal { width: 540px; padding: 30px 34px 22px; display: flex; flex-direction: column; max-height: calc(88vh / var(--ui-zoom, 1)); overflow: hidden; }
+.options-modal .opt-panel { overflow-y: auto; margin: 0 -10px; padding: 0 10px; outline: none; }
+.options-modal section { padding: 4px 0 14px; border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent); margin-bottom: 12px; }
+.options-modal section:last-child { border-bottom: 0; }
+.options-modal h3 { font-weight: 400; font-size: 12px; letter-spacing: 2px; text-transform: uppercase; color: var(--muted); margin: 6px 0 10px; }
+.options-modal .opt-head { display: flex; align-items: baseline; justify-content: space-between; }
+.options-modal .opt-note { font-size: 13px; color: var(--muted); margin: -4px 0 10px; }
+.options-modal .opt-row { display: flex; align-items: flex-start; gap: 12px; margin: 0; padding: 7px 8px; border-radius: 6px; font-size: 14px; cursor: pointer; }
+.options-modal .opt-row:hover { background: color-mix(in srgb, currentColor 5%, transparent); }
+.options-modal .opt-row input[type="checkbox"] { display: inline-block; width: 15px; height: 15px; margin: 2px 0 0; padding: 0; flex: none; accent-color: var(--accent); cursor: pointer; }
+.options-modal .opt-label { display: block; }
+.options-modal .opt-desc { display: block; font-size: 12.5px; color: var(--muted); line-height: 1.4; margin-top: 2px; }
+.options-modal .opt-select { align-items: center; justify-content: space-between; cursor: default; }
+.options-modal select { background: var(--bg); color: inherit; border: 1px solid #3a3a3a; border-radius: 6px; padding: 5px 8px; font: inherit; font-size: 13px; max-width: 60%; }
+.options-modal select:focus { outline: none; border-color: var(--accent); }
+.options-modal .opt-steps { display: flex; align-items: center; gap: 6px; }
+.options-modal .opt-steps button:not(.btn-link) { width: 28px; height: 26px; border-radius: 6px; border: 1px solid #3a3a3a; background: var(--bg); color: inherit; font-size: 15px; line-height: 1; cursor: pointer; }
+.options-modal .opt-zoom { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; font-size: 13px; }
+.options-modal .btn-link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; padding: 2px 4px; }
+.options-modal .opt-foot { text-align: right; padding-top: 12px; }
+body.light .options-modal select, body.light .options-modal .opt-steps button:not(.btn-link) { border-color: #cfc9bd; }
 
 /* File → Export → Paperback for KDP… */
 .print-modal { max-height: calc(100vh - 48px); overflow-y: auto; }
@@ -843,6 +873,8 @@ body.paged #paper:not(.script) #tp-author { font-size: calc(14px * var(--page-zo
 .chapter-head:hover .ch-sep, .chapter-head.has-title .ch-sep { opacity: 0.6; }
 .chapter-head .ch-title {
   outline: none; user-select: text; min-width: 10px; display: inline-block;
+  /* the title as typed, as every export prints it; "Chapter 7" stays in capitals */
+  text-transform: none; letter-spacing: 1px;
 }
 .chapter-head .ch-title:empty::before {
   content: var(--ph-add-title, 'add a title'); color: #c4beb0; font-style: italic;
@@ -2435,7 +2467,7 @@ html:lang(ko) :is(#aux-paper h2, .pen-slot, .shelf-label, .shelf-bound-mark, .pt
 
 /* ================================================================== */
 /* SERIES BIBLE EDITION — the Series Bible's tabs and summaries        */
-/* (app.js SERIES BIBLE). The summary is the app's, never the writer's */
+/* (app/series-bible.js). The summary is the app's, never the writer's */
 /* note: set apart by a rule, a small label and a softer color.       */
 /* ================================================================== */
 .sb-summary { font-family: var(--body-font); line-height: 1.4; }

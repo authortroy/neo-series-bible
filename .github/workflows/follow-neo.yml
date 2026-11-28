@@ -74,7 +74,7 @@ jobs:
             if [ -n "$others" ]; then
               { echo "files<<EOF"; echo "$others"; echo "EOF"; } >> "$GITHUB_OUTPUT"
               git merge --abort
-              echo "::error::NEO $TAG changed lines this fork also changed: $others"
+              echo "::error::NEO $TAG changed lines this fork also changed: $(echo $others | tr '\n' ' ')"  # every file on the one line GitHub shows
               exit 1
             fi
             git checkout --theirs package.json package-lock.json

@@ -150,6 +150,26 @@ test('Enter on an empty last line ends the box; that line is prose', async () =>
   assert.equal(ps[4].cls, '');
 });
 
+test('Shift+Enter on an empty last line gives the box a blank line instead of closing it', async () => {
+  await caret(4, 0, 1); // the line under ROLL, in chapter two: make a fresh box there
+  await press('Enter', '\r');
+  await caret(4, 0, 1);
+  await type('[[');
+  await type('HP 4');
+  await press('Enter', '\r');
+  await press('Enter', '\r', ['shift']);
+  await type('MP 2');
+  let ps = await paras(1);
+  assert.deepEqual(ps.slice(4, 7).map((p) => [p.cls, p.text]), [['litrpg', 'HP 4'], ['litrpg', ''], ['litrpg', 'MP 2']]);
+  // and plain Enter twice still ends it
+  await press('Enter', '\r');
+  await press('Enter', '\r');
+  ps = await paras(1);
+  assert.equal(ps[7].cls, '');
+  // tidy: take the test lines back out
+  await js(`(() => { const b = document.querySelectorAll('.chapter-body')[1]; [...b.children].slice(4, 8).forEach((p) => p.remove()); syncChapter(b, book.chapterOrder[1]); })()`);
+});
+
 test('an empty line inside a box stays in it', async () => {
   await caret(1, 0);
   await press('Enter', '\r');
@@ -270,6 +290,27 @@ test('the KDP paperback interior sets the box too', async () => {
   assert.match(html, /<p class="litrpg lt-top">level up!/);
   assert.match(html, /p\.litrpg \{ font-family: 'IBM Plex Mono'/);
   assert.match(html, /<p class="hy first">Prose again/);
+  // white space above and below the box, and a cap that stands at the tall letters, two lines deep
+  assert.match(html, /p\.litrpg\.lt-top \{ margin-top: 1\.3em/);
+  assert.match(html, /p\.litrpg\.lt-end \{ margin-bottom: 1\.3em/);
+  assert.match(html, /initial-letter: 2\.15 3/);
+});
+
+test('a chapter’s own title keeps its case in the PDF and the EPUB, as on the page', async () => {
+  const r = await js(`(() => {
+    const id = book.chapterOrder.find((c) => isStory(c));
+    const was = (book.chapterTitles || {})[id];
+    book.chapterTitles = { ...(book.chapterTitles || {}), [id]: 'the long walk OUT' };
+    try {
+      const d = bookExportData();
+      const ch = d.sections.find((s) => s.chId === id);
+      return { pdf: headingOwnCase(ch, escHtml), html: buildHtml(d, {}), css: getComputedStyle(document.querySelector('.chapter-head .ch-title')).textTransform };
+    } finally { book.chapterTitles[id] = was; if (was === undefined) delete book.chapterTitles[id]; }
+  })()`);
+  assert.match(r.pdf, /— <span class="own">the long walk OUT<\/span>$/);
+  assert.match(r.html, /<span class="own">the long walk OUT<\/span>/);
+  assert.match(r.html, /\.chapter \.hd \.own \{ font-variant-caps: normal/);
+  assert.equal(r.css, 'none', 'NEO shows the title as typed');
 });
 
 test('EPUB: classes, styles and the font files', async () => {
@@ -296,6 +337,48 @@ test('Plain text and Markdown', async () => {
   assert.ok(txt.includes('level up! "str"  -- ...\n\nSTR      14\nDEX       9\n  LUCK    3\n\n'), txt.slice(0, 300));
   const md = await js('buildMd()');
   assert.ok(md.includes('```\nlevel up! "str"  -- ...\n\nSTR      14\n'), md.slice(0, 300));
+});
+
+test('the one font helper: scripts and manuscripts carry Courier Prime, with its measures', async () => {
+  const r = await js(`(async () => ({ sp: await spFontFaces(), ms: await manuscriptFontFaces('courier'), none: await manuscriptFontFaces('times') }))()`);
+  assert.match(r.sp, /font-family: 'Courier Prime'; src: url\(data:font\/woff2;base64,/);
+  assert.equal(r.sp, r.ms);
+  assert.match(r.sp, /size-adjust: 79\.5%/, 'the Korean face keeps its measures');
+  assert.equal(r.none, '');
+});
+
+test('a blank line on the page is a blank line in the book (#461): one for a run, none at the ends', async () => {
+  const r = await js(`(() => {
+    const kinds = (html, o) => parasFromHtml(html, o).map((p) => p.blank ? 'blank' : p.text);
+    return {
+      on: kinds('<p><br></p><p>a</p><p><br></p><p><br></p><p>b</p><p><br></p>', { blanks: true }),
+      off: kinds('<p>a</p><p><br></p><p>b</p>')
+    };
+  })()`);
+  assert.deepEqual(r.on, ['a', 'blank', 'b']);
+  assert.deepEqual(r.off, ['a', 'b'], 'pages and part titles read as before');
+  // in the book's own exports
+  await js(`(() => { const b = document.querySelectorAll('.chapter-body')[1]; const p = [...b.children].find((x) => x.textContent === 'One more line.'); p.insertAdjacentHTML('afterend', '<p><br></p>'); syncChapter(b, book.chapterOrder[1]); })()`);
+  const out = await js(`(async () => {
+    const e = buildDocxEntries();
+    return { html: buildHtml(bookExportData(), {}), epub: (await buildEpubEntries()).find((x) => x.path === 'OEBPS/ch2.xhtml').content,
+      docx: e.find((x) => x.path === 'word/document.xml').content, txt: buildTxt() };
+  })()`);
+  assert.match(out.html, /One more line\.<\/p>\n<p class="blank">&#160;<\/p>\n<p>/);
+  assert.match(out.epub, /One more line\.<\/p>\n<p class="blank">&#160;<\/p>/);
+  assert.match(out.docx, /One more line\.<\/w:t><\/w:r><\/w:p><w:p><w:pPr><w:pStyle w:val="BodyText"\/>[^]*?<\/w:pPr><\/w:p><w:p>/);
+  assert.ok(out.txt.includes('One more line.\n\n\nAnd the last.'), JSON.stringify(out.txt.slice(-120)));
+});
+
+test('Help → What’s New in NEO shows the notes, and Esc closes them', async () => {
+  await js(`showWhatsNew()`);
+  await tick(300);
+  const r = await js(`(() => { const m = document.querySelector('.whats-new'); return m && { h: m.querySelector('h3').textContent, items: m.querySelectorAll('li').length, bold: !!m.querySelector('li strong, li b') }; })()`);
+  assert.ok(r && r.items > 0, JSON.stringify(r));
+  assert.match(r.h, /^NEO \d/);
+  assert.ok(r.bold, 'the **bold** lead shows bold');
+  await js(`document.querySelector('.whats-new').closest('.modal-backdrop').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  assert.equal(await js(`!!document.querySelector('.whats-new')`), false);
 });
 
 test('a book without boxes carries no box face', async () => {
