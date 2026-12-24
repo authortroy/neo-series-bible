@@ -127,10 +127,10 @@ test('Find and the manuscript footer fit at larger interface sizes', async () =>
         .map((el) => el.id || el.textContent);
       const rect = (id) => document.getElementById(id).getBoundingClientRect();
       const footer = rect('bottombar');
-      return { outside, footerTop: footer.top, pageBottom: rect('paper-scroll').bottom };
+      const ev = document.getElementById('editor-view'); return { outside, footerTop: footer.top, footerH: footer.height, pageTop: rect('paper-scroll').top, pageBottom: rect('paper-scroll').bottom, ih: innerHeight, iw: innerWidth, v: getComputedStyle(ev).getPropertyValue('--editor-footer-height'), psb: getComputedStyle(document.getElementById('paper-scroll')).bottom, rows: [...document.querySelectorAll('#bottombar > *, #tabs > .tab, #counters > *')].filter(e => e.getClientRects().length).map(e => (e.id || e.dataset.tab) + ':' + Math.round(e.getBoundingClientRect().top) + '/' + Math.round(e.getBoundingClientRect().height)).join(' ') };
     })()`);
     assert.deepEqual(layout.outside, [], `horizontal clipping at ${zoom * 100}%`);
-    assert.ok(Math.abs(layout.pageBottom - layout.footerTop) < 1, `footer overlaps the page at ${zoom * 100}%`);
+    assert.ok(Math.abs(layout.pageBottom - layout.footerTop) < 1, `footer overlaps the page at ${zoom * 100}% ` + JSON.stringify(layout));
   }
 });
 
