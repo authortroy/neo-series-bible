@@ -155,7 +155,7 @@ function setUiLanguage(code) {
   settings.uiLanguage = uiLanguage;
   writeSettings(settings);
   // no dictionary picked yet: spellcheck moves with the interface
-  if (!SPELL_LANGUAGES[chosenSpellLanguage()] && defaultSpellLanguage() !== spellLanguage) {
+  if (!spellDir(chosenSpellLanguage()) && defaultSpellLanguage() !== spellLanguage) {
     spellLanguage = defaultSpellLanguage();
     loadSpellDictionary(spellLanguage);
   }
@@ -1219,6 +1219,7 @@ function readBookMeta(bookId) {
 // chapter from the book, its words left in a file no list named.)
 ipcMain.handle('book:writeMeta', (_e, bookId, meta, known) => {
   const file = path.join(bookDir(bookId), 'book.json');
+  if (isCloudOnly(file)) { requestDownload([file]); throw cloudError(file); }
   if (Array.isArray(known)) {
     const unseen = unseenChapters(file, known);
     if (unseen.length) return { unseen };
@@ -1286,8 +1287,55 @@ ipcMain.handle('chapter:write', (_e, bookId, chapterId, html, expected) => {
     if (cur !== null && chapterDiverged(cur, expected, html)) return { conflict: cur };
   }
   writeFileDurable(file, html);
+  keepLastWords(bookId, chapterId, html);
   return true;
 });
+// The last words (#526): the newest version of each chapter this computer has
+// had, kept in NEO's own app folder, where no sync tool reaches. A sync can
+// put this morning's copy of a chapter back over tonight's. With the book open
+// NEO sees it happen; with the book closed nothing was left to tell the two
+// apart, and the day's writing was gone without a word. When a book opens, the
+// window compares (rescueLastWords in app/saving.js). A copy that can't be
+// written never holds up a save, and one is never read back as the chapter.
+function lastWordsDir(bookId) {
+  // (two libraries can hold a book by the same name: a copy, a trial)
+  const lib = require('node:crypto').createHash('sha1').update(path.resolve(LIBRARY_DIR)).digest('hex').slice(0, 12);
+  return path.join(app.getPath('userData'), 'last-words', lib, libName(bookId));
+}
+function keepLastWords(bookId, chapterId, html) {
+  try {
+    const dir = lastWordsDir(bookId);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, libName(chapterId) + '.html');
+    // written beside and swapped in, but not pushed to the disk: the library's own write is
+    fs.writeFileSync(file + '.tmp', html);
+    fs.renameSync(file + '.tmp', file);
+  } catch (err) { logError('last words', err); }
+}
+function dropLastWords(bookId, chapterId) {
+  try { fs.rmSync(chapterId ? path.join(lastWordsDir(bookId), libName(chapterId) + '.html') : lastWordsDir(bookId), { recursive: true, force: true }); } catch { /* only a copy */ }
+}
+// {chapterId: {html, older}} — older: the file in the library was last changed
+// before this copy was made, so it isn't a newer edit from somewhere else
+ipcMain.handle('lastwords:read', (_e, bookId) => {
+  const out = {};
+  let names = [];
+  try { names = fs.readdirSync(lastWordsDir(bookId)).filter((f) => f.endsWith('.html')); } catch { return out; }
+  for (const f of names) {
+    try {
+      const copy = path.join(lastWordsDir(bookId), f);
+      let theirs = null;
+      try { theirs = fs.statSync(path.join(bookDir(bookId), 'chapters', f)); } catch { /* the chapter is gone */ }
+      out[f.slice(0, -5)] = { html: fs.readFileSync(copy, 'utf8'), older: !!theirs && theirs.mtimeMs < fs.statSync(copy).mtimeMs - 2000 };
+    } catch { /* unreadable: nothing to compare */ }
+  }
+  return out;
+});
+ipcMain.handle('lastwords:keep', (_e, bookId, chapterId, html) => {
+  if (typeof html === 'string') keepLastWords(bookId, chapterId, html); else dropLastWords(bookId, chapterId);
+  return true;
+});
+
 // shared with Pocket's bridge (same rule): the disk copy is not exactly what
 // this device last knew (`expected`) and is not already the new text (a
 // retry or an identical write), and it holds words. Any other revision,
@@ -1299,10 +1347,24 @@ function chapterDiverged(cur, expected, html) {
   return words !== '';
 }
 
-ipcMain.handle('chapter:delete', (_e, bookId, chapterId) => {
+ipcMain.handle('chapter:delete', (_e, bookId, chapterId, expected) => {
   const file = path.join(bookDir(bookId), 'chapters', libName(chapterId) + '.html');
-  if (fs.existsSync(file)) fs.unlinkSync(file);
-  return true;
+  if (isCloudOnly(file)) { requestDownload([file]); throw cloudError(file); }
+  const kept = file + '.bak-' + require('node:crypto').randomUUID();
+  dropLastWords(bookId, chapterId); // the writer let it go, on purpose
+  // Move the exact file out of the manuscript before inspecting it. A sync
+  // client can replace the source between a read and an unlink.
+  try { renameIntoPlace(file, kept); } catch (err) {
+    if (err.code === 'ENOENT') return true;
+    throw err;
+  }
+  try {
+    if (typeof expected === 'string' && !isCloudOnly(kept) && fs.readFileSync(kept, 'utf8') === expected) {
+      fs.unlinkSync(kept);
+      return true;
+    }
+  } catch (err) { logError('chapter delete recovery', err); }
+  return { kept: path.basename(kept) };
 });
 
 // A notes or outline page (aux:*): the same revision contract as chapters.
@@ -1453,8 +1515,14 @@ ipcMain.handle('bible:status', (_e, bookId) =>
 ipcMain.handle('bible:ask', (_e, bookId, question) =>
   askSeriesBible('ask', { method: 'POST', body: JSON.stringify({ neoBookId: String(bookId || ''), question: String(question || '') }) }, 5 * 60 * 1000));
 
+// The lists beside a book (stickies, Darlings) wait for iCloud as chapters
+// do: opening a book reads them, and one iCloud had taken off this Mac
+// failed the open at once, with nothing asking for it to come back (#547).
+// One that never arrives is an error, never the empty fallback: a save of
+// an empty list would go over the writer's Darlings.
 ipcMain.handle('json:read', (_e, bookId, name, fallback) => {
-  return readJSON(path.join(bookDir(bookId), libName(name) + '.json'), fallback);
+  const file = path.join(bookDir(bookId), libName(name) + '.json');
+  return afterLocal([file], () => readJSON(file, fallback), () => { throw cloudError(file); });
 });
 
 ipcMain.handle('json:write', (_e, bookId, name, data) => {
@@ -1476,6 +1544,7 @@ ipcMain.handle('book:delete', async (_e, bookId, title) => {
     const { shell } = require('electron');
     try {
       await shell.trashItem(bookDir(bookId));
+      dropLastWords(bookId);
       return true;
     } catch (err) {
       // Some filesystems have no Trash (network mounts, odd drives).
@@ -1843,7 +1912,14 @@ ipcMain.handle('export:save', async (_e, { format, defaultName, content, zipEntr
 
 // KDP's trim sizes NEO offers (inches), its paper (spine thickness per page),
 // and its minimum inside margin by page count. kdp.amazon.com, Oct 2026.
-const KDP_TRIMS = { '5x8': [5, 8], '5.25x8': [5.25, 8], '5.5x8.5': [5.5, 8.5], '6x9': [6, 9] };
+// The metric ones (#404) are custom sizes on KDP, which takes any trim from
+// 4 × 6 to 8.5 × 11.69 in; all of them sit in the band of 6 × 9 and smaller,
+// so the paper's page limits below hold for them too.
+const KDP_TRIMS = {
+  '5x8': [5, 8], '5.25x8': [5.25, 8], '5.5x8.5': [5.5, 8.5], '6x9': [6, 9],
+  '110x178mm': [110 / 25.4, 178 / 25.4], '120x190mm': [120 / 25.4, 190 / 25.4], '5.06x7.81': [5.06, 7.81],
+  '135x216mm': [135 / 25.4, 216 / 25.4], '148x210mm': [148 / 25.4, 210 / 25.4]
+};
 const KDP_PAPER = { white: 0.002252, cream: 0.0025, groundwood: 0.00235 };
 const KDP_MAX_PAGES = { white: 828, cream: 776, groundwood: 812 };
 function kdpGutterMin(pages) {
@@ -1907,6 +1983,49 @@ function hyphenateHtml(html, lang) {
   });
 }
 
+// The pages have to hold every word the book gave them. Paged.js moves a
+// paragraph's tail from one page to the next as it splits; a split it can't
+// place leaves the words on neither page, and the PDF used to go out looking
+// whole while a paragraph was gone (#595). Each paragraph is compared by the
+// ref Paged.js gives its source — so a paragraph the pages dropped, or hold
+// only in part, is named with the page the gap falls on. Soft hyphens, the
+// hyphen the layout draws at a break and the spaces a break falls between are
+// taken out first: hyphenation is never mistaken for lost words.
+function printMissingBlocks(src, out) {
+  const clean = (s) => String(s == null ? '' : s).replace(/[\u00AD\u2011\u200B\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  const pages = new Map();
+  for (const frag of Array.isArray(out) ? out : []) {
+    if (!Array.isArray(frag) || frag.length < 3) continue;
+    const [ref, page, text] = frag;
+    const at = pages.get(ref);
+    if (at) at.text += String(text || '');
+    else pages.set(ref, { page: +page || 1, text: String(text || '') });
+  }
+  const missing = [];
+  let nearby = 1; // where the last paragraph stood: the page a gap shows on
+  for (const block of Array.isArray(src) ? src : []) {
+    if (!Array.isArray(block) || block.length < 2) continue;
+    const want = clean(block[1]);
+    if (!want) continue;
+    const got = pages.get(block[0]);
+    if (got) nearby = got.page;
+    const have = clean(got && got.text);
+    if (want.replace(/ /g, '') === have.replace(/ /g, '')) continue; // the same letters, however the pages broke them
+    if (!have) { missing.push({ page: got ? got.page : nearby, text: want }); continue; }
+    // how much of the paragraph the pages don't hold: what stands either side
+    // of the loss is there, so a letter out of place is not a lost paragraph
+    const w = want.replace(/ /g, '');
+    const h = have.replace(/ /g, '');
+    let head = 0;
+    while (head < w.length && head < h.length && w[head] === h[head]) head++;
+    let tail = 0;
+    while (tail < w.length - head && tail < h.length - head && w[w.length - 1 - tail] === h[h.length - 1 - tail]) tail++;
+    if (w.length - head - tail >= 4) missing.push({ page: got ? got.page : nearby, text: want });
+    if (missing.length >= 50) break;
+  }
+  return missing;
+}
+
 // Lays a book out in pages and prints it. The window must be drawing (an
 // offscreen one is): Paged.js steps through animation frames, and a hidden
 // window stops them, which would leave the book a page short.
@@ -1925,7 +2044,22 @@ async function renderPaged(html, { width, height, plain = false }) {
   if (plain) {
     page = splice(page, '</body>', '<script>window.__neoPages = 1;</script>', true);
   } else {
-    page = splice(page, '</body>', '<script>window.PagedPolyfill.preview().then(() => { const pp = [...document.querySelectorAll(".pagedjs_page")]; const s = pp.findIndex((p) => p.querySelector(".pg1:not([data-split-from])")); if (s >= 0) pp.forEach((p, i) => { p.style.counterReset = "page " + (i >= s ? i - s + 1 : 0); p.style.counterIncrement = "none"; }); window.__neoPages = pp.length; }, (e) => { window.__neoPagedError = String(e && e.stack || e); });</script>', true);
+    page = splice(page, '</body>', `<script>window.PagedPolyfill.preview().then(() => {
+      const pp = [...document.querySelectorAll(".pagedjs_page")];
+      const s = pp.findIndex((p) => p.querySelector(".pg1:not([data-split-from])"));
+      if (s >= 0) pp.forEach((p, i) => { p.style.counterReset = "page " + (i >= s ? i - s + 1 : 0); p.style.counterIncrement = "none"; });
+      window.__neoPages = pp.length;
+      // what the pages were given and what they hold, paragraph by paragraph,
+      // for printMissingBlocks: the source keeps its refs in the template
+      // Paged.js made of it, and every page's clone carries the same ref
+      const textOf = (el) => { const c = el.cloneNode(true); c.querySelectorAll(".footnote, .fncall, [data-footnote-call]").forEach((n) => n.remove()); return c.textContent; };
+      const tpl = document.querySelector('template[data-ref="pagedjs-content"]');
+      const srcRoot = tpl ? tpl.content : document.body;
+      const src = [...srcRoot.querySelectorAll("p, h1, h2")].map((el) => [el.getAttribute("data-ref") || "", textOf(el)]);
+      const out = [...document.querySelectorAll(".pagedjs_pages .pagedjs_page_content p, .pagedjs_pages .pagedjs_page_content h1, .pagedjs_pages .pagedjs_page_content h2")]
+        .map((el) => { const pg = el.closest(".pagedjs_page"); return [el.getAttribute("data-ref") || "", pg && pg.dataset.pageNumber ? +pg.dataset.pageNumber : 0, textOf(el)]; });
+      window.__neoText = { src, out };
+    }, (e) => { window.__neoPagedError = String(e && e.stack || e); });</script>`, true);
     page = splice(page, '</head>', '<script>window.PagedConfig = { auto: false };</script><script>' + paged + '</script>', false);
   }
   fs.writeFileSync(tmp, page, 'utf8');
@@ -1941,12 +2075,13 @@ async function renderPaged(html, { width, height, plain = false }) {
     await within(60000, win.loadFile(tmp));
     const started = Date.now();
     let pages = 0;
+    let laid = null;
     // a long novel takes Paged.js a while: up to ten minutes before giving up
     while (Date.now() - started < 10 * 60 * 1000) {
       if (win.isDestroyed() || win.webContents.isCrashed()) throw new Error('Page layout stopped');
-      const st = await within(60000, win.webContents.executeJavaScript('[window.__neoPages || 0, window.__neoPagedError || ""]'));
+      const st = await within(60000, win.webContents.executeJavaScript('[window.__neoPages || 0, window.__neoPagedError || "", window.__neoText || null]'));
       if (st[1]) throw new Error('Page layout failed: ' + st[1].split('\n')[0]);
-      if (st[0]) { pages = st[0]; break; }
+      if (st[0]) { pages = st[0]; laid = st[2]; break; }
       await new Promise((resolve) => setTimeout(resolve, 150));
     }
     if (!pages) throw new Error('Page layout took too long');
@@ -1956,7 +2091,8 @@ async function renderPaged(html, { width, height, plain = false }) {
       pageSize: { width, height }, preferCSSPageSize: false, printBackground: true, margins: { marginType: 'none' },
       generateTaggedPDF: false, generateDocumentOutline: false
     }));
-    return { pdf: exactPageBox(pdf, width, height), pages };
+    const missing = printMissingBlocks(laid && laid.src, laid && laid.out);
+    return { pdf: exactPageBox(pdf, width, height), pages, missing, checked: laid && Array.isArray(laid.src) ? laid.src.length : 0 };
   } finally {
     try { fs.unlinkSync(tmp); } catch { /* already gone */ }
   }
@@ -1967,14 +2103,30 @@ async function renderPaged(html, { width, height, plain = false }) {
 // where each object starts stays true.
 function exactPageBox(pdf, widthIn, heightIn) {
   const s = pdf.toString('latin1');
-  const fit = (value, old) => {
-    let out = value.toFixed(5).replace(/0+$/, '').replace(/\.$/, '');
-    if (out.length > old.length) out = value.toFixed(Math.max(0, old.length - String(Math.floor(value)).length - 1));
-    if (out.length > old.length) return old;
-    if (out.length < old.length) out = out.includes('.') ? out.padEnd(old.length, '0') : (out + '.').padEnd(old.length, '0');
-    return out;
+  // The width and height share the characters the two numbers had: Chromium
+  // can write a rounded side as a whole number ("312" for 110 mm, #404),
+  // with no room of its own for 311.81, while the other side has digits to
+  // spare. Both get as many decimals as fit, and the spare is padded with
+  // zeros (the width first), so the box keeps its length.
+  const short = (value, places) => value.toFixed(places).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+  const pad = (n, len) => (n.length >= len ? n : (n.includes('.') ? n : n + '.').padEnd(len, '0'));
+  const fitBox = (w, h, oldW, oldH) => {
+    const room = oldW.length + oldH.length;
+    for (let places = 5; places >= 0; places--) {
+      let a = short(w, places);
+      let b = short(h, places);
+      if (a.length + b.length > room) continue;
+      // a lone "." costs a character too, so pad toward whole lengths only
+      a = pad(a, Math.min(oldW.length, room - b.length));
+      if (a.length + b.length < room) b = pad(b, room - a.length);
+      if (a.length + b.length === room) return [a, b];
+    }
+    return [oldW, oldH];
   };
-  const fixed = s.replace(/\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/g, (m, w, h) => `/MediaBox [0 0 ${fit(widthIn * 72, w)} ${fit(heightIn * 72, h)}]`);
+  const fixed = s.replace(/\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/g, (m, w, h) => {
+    const [a, b] = fitBox(widthIn * 72, heightIn * 72, w, h);
+    return `/MediaBox [0 0 ${a} ${b}]`;
+  });
   return Buffer.from(fixed, 'latin1');
 }
 
@@ -2111,7 +2263,8 @@ async function makePaperback({ html, trim, paper, pagesGuess, title, author, def
   return {
     file: filePath, cover: coverPath, pages,
     spine: +(pages * KDP_PAPER[paper]).toFixed(3),
-    tooFew: pages < 24, tooMany: pages > KDP_MAX_PAGES[paper]
+    tooFew: pages < 24, tooMany: pages > KDP_MAX_PAGES[paper],
+    missing: result.missing || [], checked: result.checked || 0
   };
 }
 
@@ -2344,12 +2497,18 @@ const CHAPTER_WORDS = new RegExp('^(' + [
   // ko: the number sits inside ("제3장", "제2부", a serial's "제12화"). A bare
   // "3장" only as the whole line: "3장 남았다." is prose
   '프롤로그', '에필로그', '서장', '종장',
-  '제\\s*(?:\\d{1,3}|[일이삼사오육칠팔구십백]{1,4})\\s*[장부화]', '\\d{1,3}\\s*[장화]\\s*$'
+  '제\\s*(?:\\d{1,3}|[일이삼사오육칠팔구십백]{1,4})\\s*[장부화]', '\\d{1,3}\\s*[장화]\\s*$',
+  // ja: "第三章", "第2部", a serial's "第12話", in ASCII, full-width or kanji
+  // digits. No space sets a Japanese word apart, so a heading is the whole
+  // line or a space before its title: "第二部、彼は" and "序章のあと" are prose
+  '(?:プロローグ|エピローグ|序章|終章)(?=\\s|$)',
+  '第\\s*(?:\\d{1,3}|[０-９]{1,3}|[〇一二三四五六七八九十百千]{1,5})\\s*[章部話](?=\\s|$)',
+  '(?:\\d{1,3}|[０-９]{1,3})\\s*[章話]\\s*$'
 ].join('|') + ')(?![\\p{L}\\d])', 'iu');
 
 // A manuscript's own Prologue / Epilogue headings give those chapters their role
-const PROLOGUE_WORDS = /^(prologue|prólogo|prologo|prolog|proloog|prológus|prologus|프롤로그|서장)(?![\p{L}\d])/iu;
-const EPILOGUE_WORDS = /^(epilogue|épilogue|epílogo|epilogo|epilog|epiloog|epilógus|epilogus|에필로그|종장)(?![\p{L}\d])/iu;
+const PROLOGUE_WORDS = /^(prologue|prólogo|prologo|prolog|proloog|prológus|prologus|프롤로그|서장|プロローグ|序章)(?![\p{L}\d])/iu;
+const EPILOGUE_WORDS = /^(epilogue|épilogue|epílogo|epilogo|epilog|epiloog|epilógus|epilogus|에필로그|종장|エピローグ|終章)(?![\p{L}\d])/iu;
 
 // A text file in whatever it was saved as: UTF-8 (with or without its
 // mark), UTF-16 (Notepad's "Unicode"), or, when it isn't valid UTF-8, the
@@ -2489,8 +2648,13 @@ async function importFile(fp) {
     return chapters;
   };
 
+  // Chinese and Japanese put no space between words: each of their
+  // characters counts as one, so a chapter of theirs isn't one "word" a
+  // paragraph and taken for confetti
+  const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
+  const units = (s) => (s.match(CJK) || []).length + s.replace(CJK, ' ').split(/\s+/).filter(Boolean).length;
   const countAllWords = (list) =>
-    list.reduce((n, ch) => n + ch.paras.reduce((m, p) => m + (p.text ? p.text.trim().split(/\s+/).length : 0), 0), 0);
+    list.reduce((n, ch) => n + ch.paras.reduce((m, p) => m + (p.text ? units(p.text) : 0), 0), 0);
 
   // First pass trusts page breaks. Some word processors sprinkle page-break
   // formatting on every paragraph, exploding a story into confetti — if the
@@ -2718,6 +2882,7 @@ function createWindow() {
       spellcheck: true
     }
   });
+  if (saved.maximized) win.maximize(); // left filling the screen, it opens that way (#624)
   if (process.platform === 'win32') {
     win.on('query-session-end', holdUpdateForShutdown);
     win.on('session-end', holdUpdateForShutdown);
@@ -2755,7 +2920,7 @@ function createWindow() {
   const remember = () => {
     clearTimeout(rememberTimer);
     if (win.isDestroyed() || win.isFullScreen() || win.isMinimized()) return;
-    try { writeSettings({ ...readSettings(), window: win.getNormalBounds() }); } catch (err) { logError('settings', err); }
+    try { writeSettings({ ...readSettings(), window: { ...win.getNormalBounds(), maximized: win.isMaximized() } }); } catch (err) { logError('settings', err); }
   };
   // a drag sends dozens of these a second: the place is written once it settles
   let rememberTimer = null;
@@ -2821,6 +2986,255 @@ const SPELL_LANGUAGES = {
   'el': { label: 'Ελληνικά', pkg: 'dictionary-el' }
 };
 
+// Dictionaries the writer adds (#280): Hunspell's .aff and .dic, or a
+// LibreOffice dictionary extension (.oxt) holding them. One the writer
+// brings is theirs to use. Kept on this computer, in NEO's own folder, as
+// <language>/index.aff + index.dic in UTF-8 like the bundled ones, so the
+// helper reads them the same way. One named like a bundled language
+// (fr) is used instead of NEO's. Removed by deleting its folder.
+const addedDictionariesDir = () => path.join(app.getPath('userData'), 'dictionaries');
+const LANGUAGE_TAG = /^[a-z]{2,3}(-[A-Z]{2})?$/;
+function addedDictionaries() {
+  const out = {};
+  let names = [];
+  try { names = fs.readdirSync(addedDictionariesDir()); } catch { return out; }
+  for (const code of names) {
+    const dir = path.join(addedDictionariesDir(), code);
+    if (LANGUAGE_TAG.test(code) && fs.existsSync(path.join(dir, 'index.aff')) && fs.existsSync(path.join(dir, 'index.dic'))) out[code] = dir;
+  }
+  return out;
+}
+// where a language's .aff and .dic are, or nothing for a language NEO has none for
+function spellDir(code) {
+  if (typeof code !== 'string') return null;
+  const added = addedDictionaries();
+  if (added[code]) return added[code];
+  return SPELL_LANGUAGES[code] ? path.join(__dirname, 'node_modules', SPELL_LANGUAGES[code].pkg) : null;
+}
+// a language's own name for itself, as the bundled ones are listed
+function languageLabel(code) {
+  if (SPELL_LANGUAGES[code]) return SPELL_LANGUAGES[code].label;
+  try {
+    const name = new Intl.DisplayNames([code], { type: 'language' }).of(code);
+    return name.charAt(0).toLocaleUpperCase(code) + name.slice(1);
+  } catch { return code; }
+}
+
+// An .aff and .dic pair read as one dictionary: its language (the .aff's
+// LANG line, else the file name: it_IT.aff → it-IT) and both files as
+// Hunspell will read them in UTF-8, as buffers. Chromium .dic_delta files
+// ({ name, buffer }), when there are any, join the .dic; the names of any
+// that aren't UTF-8, and so stay out, are in deltasNotUtf8. Throws an Error whose message the writer reads.
+function dictionaryFromPair(name, affBuffer, dicBuffer, deltas = []) {
+  // Until the character set is known, the files are read as latin1: it turns
+  // each byte into the one character with the same number, so the text can be
+  // searched and turned back into exactly the same bytes.
+  const bytesToText = (buffer) => Buffer.from(buffer).toString('latin1');
+  const textToBytes = (text) => Buffer.from(text, 'latin1');
+  const withoutByteOrderMark = (text) => text.replace(/^\xef\xbb\xbf/, '');
+  let affText = withoutByteOrderMark(bytesToText(affBuffer));
+  let dicText = withoutByteOrderMark(bytesToText(dicBuffer));
+
+  const isValidUtf8 = (text) => {
+    try {
+      new TextDecoder('utf-8', { fatal: true }).decode(textToBytes(text));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // A .dic line is a word, then optionally /flags and a tab with notes. Only
+  // the words must be in the character set; the flags follow the .aff's FLAG.
+  const wordsOnly = (text) => text.split('\n')
+    .map((line) => line.replace(/(?<=[^\\])\/.*|\t.*/, ''))
+    .join('\n');
+
+  const setLine = /^SET[ \t]+(\S+)/m;
+  const namedSet = (setLine.exec(affText) || [])[1];
+  // With no SET line Hunspell reads ISO-8859-1, unless the words are plainly UTF-8
+  const characterSet = namedSet ||
+    (isValidUtf8(affText) && isValidUtf8(wordsOnly(dicText)) ? 'UTF-8' : 'ISO8859-1');
+  const notInItsSet = () => new Error(t('Its files aren\'t in the character set it names ({set}).', { set: characterSet }));
+
+  let files;
+  if (/^utf-?8$/i.test(characterSet)) {
+    // Kept byte for byte: Hunspell reads them as they are, and an .aff's flags
+    // needn't be UTF-8 (the Hungarian one's aren't). Its words must be.
+    if (!isValidUtf8(wordsOnly(dicText))) throw notInItsSet();
+    affText = namedSet ? affText.replace(setLine, 'SET UTF-8') : 'SET UTF-8\n' + affText;
+    files = { aff: textToBytes(affText), dic: textToBytes(dicText) };
+  } else {
+    // TextDecoder knows these sets by other names
+    const decoderName = characterSet
+      .replace(/^microsoft-cp(\d+)$/i, 'windows-$1')
+      .replace(/^ISO8859/i, 'iso-8859');
+    let decoder;
+    try {
+      decoder = new TextDecoder(decoderName, { fatal: true });
+    } catch {
+      throw new Error(t('It uses a character set NEO can\'t read ({set}).', { set: characterSet }));
+    }
+    try {
+      affText = decoder.decode(textToBytes(affText));
+      dicText = decoder.decode(textToBytes(dicText));
+    } catch {
+      throw notInItsSet();
+    }
+    // Flags like é and è are one byte each here, but in UTF-8 they share their
+    // first byte. FLAG UTF-8 has Hunspell read each flag as a whole character.
+    const header = /^FLAG\s/m.test(affText) ? 'SET UTF-8' : 'SET UTF-8\nFLAG UTF-8';
+    affText = namedSet ? affText.replace(setLine, header) : header + '\n' + affText;
+    files = { aff: Buffer.from(affText), dic: Buffer.from(dicText) };
+  }
+
+  const languageTag = (text) => {
+    const match = /^([a-z]{2,3})(?:[_-]([A-Za-z]{2}))?(?![A-Za-z])/.exec(String(text || ''));
+    if (!match) return null;
+    const [, language, region] = match;
+    return region ? language + '-' + region.toUpperCase() : language;
+  };
+  const code = languageTag((/^LANG\s+(\S+)/m.exec(affText) || [])[1]) || languageTag(name);
+  if (!code) throw new Error(t('NEO couldn\'t tell which language it is for. Name its files after the language, like en_US.aff and en_US.dic.'));
+  if (!/^\d+/.test(dicText.trimStart())) throw new Error(t('Its .dic file doesn\'t start with a word count, so it isn\'t a Hunspell dictionary.'));
+  // A .dic_delta is more words in UTF-8, with no count line. Listed after
+  // the .dic's, a word in both keeps the flags of both, as in Chromium.
+  const deltaLines = [];
+  const deltasNotUtf8 = [];
+  for (const delta of deltas) {
+    const lines = withoutByteOrderMark(bytesToText(delta.buffer)).split(/\r?\n/).filter((line) => line.trim());
+    if (isValidUtf8(wordsOnly(lines.join('\n')))) deltaLines.push(...lines);
+    else deltasNotUtf8.push(delta.name);
+  }
+  if (deltaLines.length) {
+    const dicWithCount = bytesToText(files.dic).replace(/^(\s*)(\d+)/, (whole, space, count) => space + (Number(count) + deltaLines.length));
+    files.dic = textToBytes(dicWithCount.replace(/\n?$/, '\n') + deltaLines.join('\n') + '\n');
+  }
+  return { code, ...files, deltasNotUtf8 };
+}
+
+// What the writer picked → the dictionaries in it, each with the names of
+// the .dic_delta files beside it that joined it (deltasBeside). A .oxt (or
+// .zip) can hold several; its hyphenation patterns and thesaurus have no
+// .aff, so stay out.
+async function dictionariesFromFile(file) {
+  const ext = path.extname(file).toLowerCase();
+  const folder = path.dirname(file);
+  const besideFiles = fs.readdirSync(folder);
+  // A name matches ignoring case, with - and _ alike: Chromium writes
+  // hu-HU.dic_delta where LibreOffice writes hu_HU.dic.
+  const sameName = (first, second) => first.toLowerCase().replace(/-/g, '_') === second.toLowerCase().replace(/-/g, '_');
+  const deltasBeside = (dictionaryName) => besideFiles.filter((entry) => sameName(entry, dictionaryName + '.dic_delta'));
+  const readBeside = (entry) => fs.readFileSync(path.join(folder, entry));
+
+  const fromExtension = async (extensionFile) => {
+    const JSZip = require('jszip');
+    // (a download that broke off, or a web page saved under the name, is no zip)
+    const zip = await JSZip.loadAsync(fs.readFileSync(extensionFile)).catch(() => ({ files: {} }));
+    const entries = Object.keys(zip.files).filter((entry) => !zip.files[entry].dir);
+    const read = (entry) => zip.file(entry).async('uint8array');
+    const out = [];
+    for (const affEntry of entries.filter((entry) => /\.aff$/i.test(entry))) {
+      const base = affEntry.slice(0, -4);
+      const dicEntry = entries.find((entry) => entry.toLowerCase() === (base + '.dic').toLowerCase());
+      if (!dicEntry) continue;
+      const name = path.posix.basename(base);
+      // a delta anywhere inside, and beside the .oxt
+      const inside = entries.filter((entry) => sameName(path.posix.basename(entry), name + '.dic_delta'));
+      const beside = deltasBeside(name);
+      const deltas = [
+        ...await Promise.all(inside.map(async (entry) => ({ name: path.posix.basename(entry), buffer: await read(entry) }))),
+        ...beside.map((entry) => ({ name: entry, buffer: readBeside(entry) }))
+      ];
+      const dictionary = dictionaryFromPair(name, await read(affEntry), await read(dicEntry), deltas);
+      out.push({ ...dictionary, name, deltasBeside: beside.filter((entry) => !dictionary.deltasNotUtf8.includes(entry)) });
+    }
+    if (!out.length) throw new Error(t('There\'s no spelling dictionary in it (an .aff and a .dic file with the same name).'));
+    return out;
+  };
+  if (ext === '.oxt' || ext === '.zip') return fromExtension(file);
+
+  const name = path.basename(file).slice(0, -ext.length);
+  const [affEntry, dicEntry] = ['.aff', '.dic'].map((extension) => besideFiles.find((entry) => sameName(entry, name + extension)));
+  if (['.aff', '.dic', '.dic_delta'].includes(ext) && (!affEntry || !dicEntry)) {
+    // a delta picked beside the LibreOffice extension that holds its dictionary
+    if (ext === '.dic_delta') {
+      for (const entry of besideFiles.filter((candidate) => /\.(oxt|zip)$/i.test(candidate))) {
+        let found;
+        try { found = await fromExtension(path.join(folder, entry)); } catch { continue; }
+        const matching = found.filter((dictionary) => sameName(dictionary.name, name));
+        if (matching.length) return matching;
+      }
+    }
+    throw new Error(t('NEO couldn’t find {missing} next to {picked}. A dictionary is two files with the same name in the same folder, or a single LibreOffice extension (.oxt).', {
+      missing: name + (affEntry ? '.dic' : '.aff'), picked: path.basename(file)
+    }));
+  }
+  if (!['.aff', '.dic', '.dic_delta'].includes(ext)) {
+    throw new Error(t('A spelling dictionary is either two files with the same name, one ending .aff and one .dic (like en_US.aff and en_US.dic), or a LibreOffice dictionary extension (.oxt).'));
+  }
+  // named as its .aff is, whichever of its files was picked
+  const dictionaryName = affEntry.slice(0, -'.aff'.length);
+  const beside = deltasBeside(dictionaryName);
+  const dictionary = dictionaryFromPair(dictionaryName, readBeside(affEntry), readBeside(dicEntry), beside.map((entry) => ({ name: entry, buffer: readBeside(entry) })));
+  return [{ ...dictionary, name: dictionaryName, deltasBeside: beside.filter((entry) => !dictionary.deltasNotUtf8.includes(entry)) }];
+}
+
+// Options → Custom dictionaries → Add…: copied in and loaded to be sure
+// Hunspell can read it. One that won't load is taken out again, and the one it
+// was to replace put back. Answers the language added, for the window to
+// choose, or nothing.
+async function addDictionary() {
+  const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+  // what to download and pick, every time: the file picker alone can't say
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'info',
+    message: t('Add a Spelling Dictionary'),
+    detail: t('NEO can spellcheck any language that has a LibreOffice dictionary. Download it from LibreOffice’s extensions page and choose the .oxt file. An .aff and .dic pair works too.'),
+    buttons: [t('Choose a File…'), t('Cancel')],
+    defaultId: 0,
+    cancelId: 1
+  });
+  if (response !== 0) return;
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    title: t('Add a Spelling Dictionary'),
+    filters: [{ name: t('Spelling dictionaries'), extensions: ['oxt', 'aff', 'dic', 'dic_delta', 'zip'] }],
+    properties: ['openFile']
+  });
+  if (canceled || !filePaths || !filePaths[0]) return;
+  const fail = (detail) => dialog.showMessageBox(win, { type: 'warning', message: t('NEO couldn\'t add that dictionary'), detail, buttons: [t('OK')] }).catch(() => {});
+  let found;
+  try { found = await dictionariesFromFile(filePaths[0]); } catch (err) { logError('dictionary', err); fail(err.message); return; }
+  const before = spellLanguage;
+  const added = [];
+  for (const d of found) {
+    const dir = path.join(addedDictionariesDir(), d.code);
+    if (added.some((a) => a.code === d.code)) continue; // the first of a language in one file
+    const files = ['index.aff', 'index.dic'].map((name) => path.join(dir, name));
+    const had = addedDictionaries()[d.code] ? files.map((f) => fs.readFileSync(f)) : null;
+    fs.mkdirSync(dir, { recursive: true });
+    writeFileDurable(files[0], d.aff);
+    writeFileDurable(files[1], d.dic);
+    if (await loadSpellDictionary(d.code)) added.push(d);
+    else if (had) files.forEach((f, i) => writeFileDurable(f, had[i]));
+    else fs.rmSync(dir, { recursive: true, force: true });
+  }
+  if (!added.length) {
+    await loadSpellDictionary(before);
+    fail(t('Hunspell, the spellchecker, couldn\'t read it.'));
+    return;
+  }
+  // a .dic_delta left out: not UTF-8, or beside it but matching no dictionary
+  const joined = found.flatMap((dictionary) => dictionary.deltasBeside);
+  const notUtf8 = found.flatMap((dictionary) => dictionary.deltasNotUtf8);
+  const notes = notUtf8.map((file) => t('{file} wasn’t used: it isn’t in UTF-8.', { file }));
+  const unmatched = fs.readdirSync(path.dirname(filePaths[0])).find((entry) => /\.dic_delta$/i.test(entry) && !notUtf8.includes(entry));
+  if (unmatched && !joined.length && !notUtf8.length) {
+    notes.push(t('{file} wasn’t used. A .dic_delta joins a dictionary when it’s named like it: {name}.', { file: unmatched, name: added[0].name + '.dic_delta' }));
+  }
+  if (notes.length) dialog.showMessageBox(win, { type: 'info', message: notes.join('\n'), buttons: [t('OK')] }).catch(() => {});
+  return added[0].code;
+}
+
 // The dictionary work runs in a helper process (spell-worker.js), so the
 // writing room never waits for a dictionary to load.
 let spellChild = null;
@@ -2869,12 +3283,11 @@ function startSpellProcess() {
 // so the helper reads their .aff/.dic files directly — the one shape they
 // all share. (Not require.resolve: the newer packages seal package.json.)
 async function loadSpellDictionary(code) {
-  const known = SPELL_LANGUAGES[code] ? code : 'en-US';
-  const entry = SPELL_LANGUAGES[known];
+  const known = spellDir(code) ? code : 'en-US';
   startSpellProcess();
   let custom = [];
   try { custom = readJSON(LIBRARY_FILE, {}).customWords || []; } catch { /* a nicety */ }
-  const res = await spellRequest({ type: 'load', language: known, dir: path.join(__dirname, 'node_modules', entry.pkg), custom });
+  const res = await spellRequest({ type: 'load', language: known, dir: spellDir(known), custom });
   if (!res.ok) { logError('spell', new Error(res.error || 'dictionary failed to load')); return false; }
   spellLanguage = known;
   spellLoaded = known;
@@ -2903,17 +3316,25 @@ function defaultSpellLanguage() {
 
 function initSpell() {
   const chosen = chosenSpellLanguage();
-  spellLanguage = SPELL_LANGUAGES[chosen] ? chosen : defaultSpellLanguage();
+  spellLanguage = spellDir(chosen) ? chosen : defaultSpellLanguage();
   loadSpellDictionary(spellLanguage);
 }
 
 ipcMain.handle('spell:setLanguage', async (_e, code) => {
-  if (!SPELL_LANGUAGES[code]) return false;
+  if (!spellDir(code)) return false;
+  // Custom dictionaries → Add… has just loaded it
+  if (spellLoaded === code && spellLanguage === code) return true;
   const ok = await loadSpellDictionary(code);
   if (ok) { try { buildMenu(); } catch (err) { logError('menu', err); } }
   return ok;
 });
 
+// the dictionaries the writer added, for Options' list, by their own names
+ipcMain.handle('spell:addedLanguages', () => Object.keys(addedDictionaries())
+  .filter((code) => !SPELL_LANGUAGES[code])
+  .map((code) => ({ code, label: languageLabel(code) })));
+ipcMain.handle('spell:addDictionary', () => addDictionary().catch((err) => { logError('dictionary', err); return null; }));
+ipcMain.handle('spell:showAddedDictionaries', () => require('electron').shell.openPath(addedDictionariesDir()));
 ipcMain.handle('spell:check', async (_e, words) => {
   const res = await spellRequest({ type: 'check', words });
   if (res.ok) return res.result;
