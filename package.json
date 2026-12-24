@@ -1,7 +1,7 @@
 {
   "name": "neo-series-bible",
   "productName": "NEO Series Bible",
-  "version": "2.0.200",
+  "version": "2.0.300",
   "description": "NEO, Hugh Howey's word processor for authors, with The Plot Dude's Series Bible built in.",
   "homepage": "https://theplotabides.com/tools/neo-series-bible/",
   "main": "main.js",
@@ -19,7 +19,9 @@
     "test:twodevices": "electron scripts/twodevices.e2e.js",
     "test:emphasis": "electron scripts/emphasis.e2e.js",
     "test:manuscript": "electron scripts/manuscript.e2e.js",
+    "test:trims": "electron scripts/trims.e2e.js",
     "test:pages": "electron scripts/pages.e2e.js",
+    "test:panes": "electron scripts/panes.e2e.js",
     "test:options": "electron scripts/options.e2e.js",
     "test:find": "electron scripts/find.e2e.js",
     "test:script-keys": "electron scripts/script-keys.e2e.js",
@@ -111,6 +113,9 @@
         }
       },
       "maintainer": "Hugh Howey <hughhowey@gmail.com>"
+    },
+    "appImage": {
+      "artifactName": "NEO-Series-Bible-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": true,
@@ -204,7 +209,7 @@
     "electron@33.4.11": true
   },
   "seriesBible": {
-    "neoVersion": "2.0.2",
+    "neoVersion": "2.0.3",
     "revision": 0
   }
 }
