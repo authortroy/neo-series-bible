@@ -121,6 +121,10 @@ test('Find and the manuscript footer fit at larger interface sizes', async () =>
   for (const zoom of [1.5, 2, 3]) {
     await js(`library.uiZoom = ${zoom}; applyFonts(); openSearch()`);
     await tick(300);
+    // SERIES BIBLE EDITION: the footer's height reaches the page through a
+    // ResizeObserver, which reports at the next frame; on a busy Mac runner
+    // 300 ms can pass without one, so wait for two frames (at most a second)
+    await js(`new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); setTimeout(resolve, 1000); })`);
     const layout = await js(`(() => {
       const outside = [...document.querySelectorAll('#searchbar, #searchbar > *, #word-counter, #goal-counter, #tabs .tab')]
         .filter((el) => { const r = el.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth; })
