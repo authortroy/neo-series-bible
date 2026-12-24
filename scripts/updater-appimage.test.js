@@ -16,6 +16,8 @@ const childProcess = require('node:child_process');
 const { test } = require('node:test');
 
 const root = path.join(__dirname, '..');
+// SERIES BIBLE EDITION: this edition's AppImages are NEO-Series-Bible-<arch>.AppImage
+const APP = 'NEO-Series-Bible';
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const { expandMacro } = require('app-builder-lib/out/util/macroExpander');
 const { Arch, getArtifactArchName } = require('builder-util');
@@ -50,8 +52,8 @@ function installedAt(running, downloaded) {
 }
 
 test('the release names its AppImages without a version', () => {
-  assert.equal(releaseName(Arch.x64), 'NEO-x86_64.AppImage');
-  assert.equal(releaseName(Arch.arm64), 'NEO-arm64.AppImage');
+  assert.equal(releaseName(Arch.x64), `${APP}-x86_64.AppImage`);
+  assert.equal(releaseName(Arch.arm64), `${APP}-arm64.AppImage`);
   for (const name of [releaseName(Arch.x64), releaseName(Arch.arm64)]) assert.doesNotMatch(name, /\d+\.\d+\.\d+/);
 });
 
@@ -67,7 +69,7 @@ test('an update goes in where the running AppImage is, under the same name (#258
 
 test('an AppImage from before, with the version in its name, moves once to the lasting name', () => {
   const home = '/home/writer/Applications';
-  assert.equal(installedAt(`${home}/NEO-1.6.5.AppImage`, `/tmp/neo-update/${releaseName(Arch.x64)}`), path.join(home, 'NEO-x86_64.AppImage'));
+  assert.equal(installedAt(`${home}/NEO-1.6.5.AppImage`, `/tmp/neo-update/${releaseName(Arch.x64)}`), path.join(home, `${APP}-x86_64.AppImage`));
   // (electron-updater joins with the platform's own separator)
   // which is the old behavior this replaces: a new versioned name every time
   assert.equal(installedAt(`${home}/NEO-1.6.5.AppImage`, '/tmp/neo-update/NEO-1.6.6.AppImage'), path.join(home, 'NEO-1.6.6.AppImage'));

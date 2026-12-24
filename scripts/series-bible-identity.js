@@ -68,6 +68,8 @@ function main(argv) {
   pkg.build.artifactName = 'NEO-Series-Bible-${version}-${arch}.${ext}';
   pkg.build.nsis = { ...(pkg.build.nsis || {}), artifactName: 'NEO-Series-Bible-Setup-${version}.${ext}' };
   pkg.build.portable = { ...(pkg.build.portable || {}), artifactName: 'NEO-Series-Bible-${version}-portable.${ext}' };
+  // AppImages keep NEO's name without a version (#258), so an update replaces the file in place
+  pkg.build.appImage = { ...(pkg.build.appImage || {}), artifactName: 'NEO-Series-Bible-${arch}.${ext}' };
   // Mac update zips keep NEO's "-mac.zip" ending (the build uploads *-mac.zip);
   // the dmg names its own
   pkg.build.mac = { ...(pkg.build.mac || {}), artifactName: 'NEO-Series-Bible-${version}-${arch}-mac.${ext}' };
