@@ -27,4 +27,4 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Find only (diagnostic)
-        run: node scripts/e2e-all.js find
+        run: npx electron scripts/find.e2e.js --lang=en-US

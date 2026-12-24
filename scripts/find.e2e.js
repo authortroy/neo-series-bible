@@ -121,6 +121,9 @@ test('Find and the manuscript footer fit at larger interface sizes', async () =>
   for (const zoom of [1.5, 2, 3]) {
     await js(`library.uiZoom = ${zoom}; applyFonts(); openSearch()`);
     await tick(300);
+    let waited = 0;
+    for (; waited < 5000; waited += 100) { if (await js(`Math.abs(document.getElementById('paper-scroll').getBoundingClientRect().bottom - document.getElementById('bottombar').getBoundingClientRect().top) < 1`)) break; await tick(100); }
+    console.log('FAIL-INFO zoom ' + zoom + ' settled after ' + waited + 'ms more; focused=' + BrowserWindow.fromWebContents(wc).isFocused() + ' visible=' + BrowserWindow.fromWebContents(wc).isVisible());
     const layout = await js(`(() => {
       const outside = [...document.querySelectorAll('#searchbar, #searchbar > *, #word-counter, #goal-counter, #tabs .tab')]
         .filter((el) => { const r = el.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth; })
